@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>AI Demand Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: 'Segoe UI', Arial, sans-serif;
+            background: #f0f2f5;
+            color: #333;
+            padding: 24px;
+        }
+
+        h1 { font-size: 1.8rem; margin-bottom: 20px; }
+
+        .controls { margin-bottom: 20px; }
+
+        button {
+            padding: 10px 24px;
+            font-size: 1rem;
+            background: #4361ee;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        button:hover { background: #3a56d4; }
+        button:disabled { background: #aaa; cursor: not-allowed; }
+
+        /* ── KPI cards ── */
+        .kpi-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            margin-bottom: 24px;
+        }
+        .kpi {
+            background: white;
+            border-radius: 10px;
+            padding: 16px 24px;
+            flex: 1 1 160px;
+            box-shadow: 0 2px 8px rgba(0,0,0,.07);
+        }
+        .kpi .label { font-size: .8rem; color: #888; margin-bottom: 4px; }
+        .kpi .value { font-size: 1.5rem; font-weight: 700; }
+        .kpi.good  .value { color: #2ecc71; }
+        .kpi.warn  .value { color: #e67e22; }
+        .kpi.info  .value { color: #4361ee; }
+
+        /* ── Chart grid ── */
+        .chart-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+            gap: 20px;
+        }
+        .chart-card {
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            box-shadow: 0 2px 8px rgba(0,0,0,.07);
+        }
+        .chart-card h3 { font-size: 1rem; margin-bottom: 12px; color: #555; }
+        canvas { width: 100% !important; height: 220px !important; }
+
+        /* ── Status / error ── */
+        #statusMsg {
+            margin: 12px 0;
+            font-size: 1rem;
+            color: #555;
+            min-height: 24px;
+        }
+        #errorMsg {
+            color: #e74c3c;
+            margin: 8px 0;
+            font-size: .95rem;
+        }
+    </style>
+</head>
+<body>
+
+<h1>📊 AI Demand Forecast E-commerce</h1>
+
+<div class="controls">
+    <button id="runBtn" onclick="loadData()">▶ Run Forecast</button>
+</div>
+
+<!-- BUG FIX 13: Added loading indicator so user gets visual feedback -->
+<div id="statusMsg">Click "Run Forecast" to load predictions.</div>
+<!-- BUG FIX 14: Error displayed in-page, not just in an alert box -->
+<div id="errorMsg"></div>
+
+<!-- KPI cards -->
+<div class="kpi-row" id="kpiRow" style="display:none">
+    <div class="kpi" id="kpiDecision">
+        <div class="label">Decision</div>
+        <div class="value" id="valDecision">—</div>
+    </div>
+    <div class="kpi info">
+        <div class="label">Accuracy</div>
+        <div class="value" id="valAccuracy">—</div>
+    </div>
+    <div class="kpi info">
+        <div class="label">MAPE</div>
+        <div class="value" id="valMape">—</div>
+    </div>
+    <div class="kpi">
+        <div class="label">Demand Status</div>
+        <div class="value" id="valDemand">—</div>
+    </div>
+    <div class="kpi">
+        <div class="label">Avg Forecast</div>
+        <div class="value" id="valInsight">—</div>
+    </div>
+    <div class="kpi">
+        <div class="label">Weather</div>
+        <div class="value" id="valWeather">—</div>
+    </div>
+</div>
+
+<!-- Charts -->
+<div class="chart-grid">
+    <div class="chart-card">
+        <h3>📈 30-Day Sales Forecast</h3>
+        <canvas id="forecastChart"></canvas>
+    </div>
+    <div class="chart-card">
+        <h3>🔍 Google Search Trends</h3>
+        <canvas id="trendChart"></canvas>
+    </div>
+    <!-- BUG FIX 10 & 11: weatherChart and holidayChart now receive proper
+         numeric arrays (0/1) — strings and dicts cannot be plotted by Chart.js -->
+    <div class="chart-card">
+        <h3>🌦 Weather Impact Score per Day</h3>
+         <p id="weatherSubtitle" style="font-size:0.8rem;color:#888;margin:-8px 0 10px;">
+            Now: <strong id="nowWeather">—</strong> &nbsp;|&nbsp;
+            Graph = forecast (API days 1-5 real, days 6-30 seasonal estimate)
+        </p>
+        
+        <canvas id="weatherChart"></canvas>
+    </div>
+    <div class="chart-card">
+        <h3>🗓 Holiday Impact (1 = Holiday)</h3>
+        <canvas id="holidayChart"></canvas>
+    </div>
+</div>
+
+<script>
+// Keep chart instances so we can destroy before re-drawing
+const charts = {};
+
+function destroyChart(id) {
+    if (charts[id]) { charts[id].destroy(); delete charts[id]; }
+}
+
+function makeChart(canvasId, type, labels, data, label, color) {
+    destroyChart(canvasId);
+    const ctx = document.getElementById(canvasId).getContext('2d');
+    charts[canvasId] = new Chart(ctx, {
+        type,
+        data: {
+            labels,
+            datasets: [{
+                label,
+                data,
+                borderColor: color,
+                backgroundColor: type === 'bar'
+                    ? color + '99'          // semi-transparent fill for bars
+                    : color + '22',
+                fill: type === 'line',
+                tension: 0.3,
+                pointRadius: 2,
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: true } },
+            scales: {
+                x: { ticks: { maxTicksLimit: 10 } },
+                y: { beginAtZero: true }
+            }
+        }
+    });
+}
+
+async function loadData() {
+    const btn = document.getElementById('runBtn');
+    const statusEl = document.getElementById('statusMsg');
+    const errorEl  = document.getElementById('errorMsg');
+    const kpiRow   = document.getElementById('kpiRow');
+
+    btn.disabled  = true;
+    errorEl.textContent  = '';
+    statusEl.textContent = '⏳ Fetching forecast from backend…';
+
+    try {
+        const res  = await fetch("http://127.0.0.1:8000/predict");
+
+        if (!res.ok) {
+            throw new Error(`Server returned ${res.status} ${res.statusText}`);
+        }
+
+        const data = await res.json();
+        console.log("API response:", data);
+
+        // ── Labels (use real dates if available, else "Day N") ──
+        // BUG FIX: backend now returns a "dates" array; fall back gracefully
+        const labels = data.dates
+            ? data.dates.map(d => d.slice(5))   // "MM-DD" is concise enough
+            : data.forecast.map((_, i) => `Day ${i + 1}`);
+
+        // ── KPI cards ──
+        kpiRow.style.display = 'flex';
+
+        document.getElementById('valDecision').textContent = data.decision;
+        const decisionKpi = document.getElementById('kpiDecision');
+        decisionKpi.className = 'kpi ' + (data.decision.includes('Auto') ? 'good' : 'warn');
+
+        document.getElementById('valAccuracy').textContent = data.accuracy + '%';
+        document.getElementById('valMape').textContent     = data.mape + '%';
+        document.getElementById('valDemand').textContent   = data.demand  || '—';
+        document.getElementById('valInsight').textContent  = data.insight ? data.insight.split(': ')[1] : '—';
+        document.getElementById('valWeather').textContent  = data.weather_label || '—';
+
+        // ── Charts ──
+        makeChart('forecastChart', 'line',  labels, data.forecast, 'Sales Forecast',  '#4361ee');
+        makeChart('trendChart',    'line',  labels, data.trend,    'Google Trends',   '#f72585');
+
+        // BUG FIX 11: data.weather is now a list of 30 numeric values (0 or 1)
+        const weatherLabel = data.weather_label || '—';
+        document.getElementById('nowWeather').textContent = weatherLabel;
+ 
+        // Color each bar based on its impact score
+        const weatherColors = data.weather.map(v => {
+            if (v <= 0.0) return '#81c784';   // green  - Clear
+            if (v <= 0.3) return '#aed6f1';   // light blue - Clouds
+            if (v <= 0.5) return '#f0e68c';   // yellow - Mist/Haze
+            if (v <= 0.6) return '#f0a500';   // orange - Fog
+            if (v <= 0.7) return '#e67e22';   // dark orange - Drizzle
+            if (v <= 0.8) return '#e74c3c';   // red - Rain
+            return '#8e44ad';                  // purple - Storm
+        });
+ 
+        destroyChart('weatherChart');
+        const wCtx = document.getElementById('weatherChart').getContext('2d');
+        charts['weatherChart'] = new Chart(wCtx, {
+            type: 'bar',
+            data: {
+                labels,
+                datasets: [{
+                    label: 'Weather Impact',
+                    data: data.weather,
+                    backgroundColor: weatherColors,
+                    borderColor: weatherColors,
+                    borderWidth: 1
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: true },
+                    tooltip: {
+                        callbacks: {
+                            label: ctx => {
+                                const v = ctx.parsed.y;
+                                const cond = v==0?'Clear':v==0.3?'Clouds':v==0.5?'Mist/Haze':v==0.6?'Fog':v==0.7?'Drizzle':v==0.8?'Rain':'Thunderstorm';
+                                return ` ${cond} (score: ${v})`;
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    x: { ticks: { maxTicksLimit: 10 } },
+                    y: { beginAtZero: true, max: 1.0,
+                         ticks: { callback: v => v.toFixed(1) } }
+                }
+            }
+        });
+
+        // BUG FIX 10: data.holiday is now a list of 30 binary values, not a raw dict
+        makeChart('holidayChart',  'bar',   labels, data.holiday,  'Holiday',         '#f3722c');
+
+        statusEl.textContent = '✅ Forecast loaded successfully.';
+
+    } catch (err) {
+        console.error("Error:", err);
+        statusEl.textContent = '';
+        errorEl.textContent  = '❌ ' + err.message +
+            ' — Make sure the Python backend is running on http://127.0.0.1:8000';
+    } finally {
+        btn.disabled = false;
+    }
+}
+</script>
+
+</body>
+</html>
